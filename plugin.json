@@ -1,0 +1,7 @@
+{
+  "name": "prompt-bar",
+  "version": "0.1.0",
+  "description": "A bar above the prompt: context %, 5-hour and weekly usage, prompt-cache warmth, and a Master prompt button that makes your draft more ambitious",
+  "types": "./types/index.d.ts",
+  "license": "MIT"
+}

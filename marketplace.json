@@ -1,0 +1,5 @@
+{
+  "name": "prompt-bar",
+  "owner": { "name": "maverickd10" },
+  "plugins": [{ "name": "prompt-bar", "source": "./" }]
+}
