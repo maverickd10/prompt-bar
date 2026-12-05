@@ -76,3 +76,26 @@ test('/prompt-bar cache hides the cache part', async ($, on) => {
   expect(await ui.find({ type: 'Text', text: /cache/ })).toBeUndefined()
   await ui.unmount()
 })
+
+const RUN = { origin: { kind: 'composer' }, presentation: { isFullscreen: false, columns: 100 } } as const
+
+test('/prompt-bar prints the live numbers where no bar is drawn', async ($, on) => {
+  on('session.usage', () => ({ value: USAGE }))
+  on('session.surfaces', () => ({ value: [] }))
+  on('clock.now', () => ({ value: 1_000 }))
+  const ran = await $.command.run({ command: 'prompt-bar', args: '', ...RUN })
+  expect(JSON.stringify(ran)).toContain('ctx 9% · 5h 5% · 7d 42%')
+})
+
+test('/prompt-bar rewrite hands the text back when the box cannot be filled', async ($, on) => {
+  on('model.complete', () => ({
+    value: {
+      isAnswered: true,
+      text: 'A much better prompt',
+      usage: { input_tokens: 1, output_tokens: 1, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 },
+    },
+  }))
+  on('prompt.fill', () => ({ isFilled: false, text: '', cursor: 0 }))
+  const ran = await $.command.run({ command: 'prompt-bar', args: 'rewrite add pricing', ...RUN })
+  expect(JSON.stringify(ran)).toContain('A much better prompt')
+})

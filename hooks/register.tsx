@@ -48,7 +48,7 @@ function cacheText(c: Cache, now: number): string {
 }
 
 // Mirror the bar into the status line too: some apps show that but not the bar.
-async function refreshStatus($: EngineInterface) {
+async function summary($: EngineInterface): Promise<string> {
   const show = await read($, parts)
   const bits: string[] = []
   if (show.usage) {
@@ -61,7 +61,12 @@ async function refreshStatus($: EngineInterface) {
     const c = await read($, cache)
     bits.push(cacheText(c, Math.max(await read($, tick), c?.lastAt ?? 0)))
   }
-  $.ui.status(bits.length ? bits.join(' · ') : undefined)
+  return bits.join(' · ')
+}
+
+async function refreshStatus($: EngineInterface) {
+  const text = await summary($)
+  $.ui.status(text || undefined)
 }
 
 // Rewrites `text` with the Master prompt instructions and puts the result in the prompt box.
@@ -76,9 +81,15 @@ async function rewriteDraft($: EngineInterface, text: string): Promise<string> {
       effort: 'low',
     })
     if (r.isAnswered && r.text.trim()) {
-      await $.prompt.fill({ text: r.text.trim(), mode: 'replace' })
-      await update($, master, () => ({ isBusy: false, original: text }))
-      return 'Prompt rewritten and put in the prompt box.'
+      const better = r.text.trim()
+      const filled = await $.prompt.fill({ text: better, mode: 'replace' })
+      if (filled.isFilled) {
+        await update($, master, () => ({ isBusy: false, original: text }))
+        return 'Prompt rewritten and put in the prompt box.'
+      }
+      // this app has no prompt box the mod can reach: hand the text over to copy
+      await update($, master, s => ({ ...s, isBusy: false }))
+      return 'Your rewritten prompt (copy it into the box):\n\n' + better
     }
     await update($, master, s => ({ ...s, isBusy: false }))
     return `Couldn't rewrite the prompt (${r.isAnswered ? 'empty reply' : r.reason}).`
@@ -171,12 +182,21 @@ export const register: Register = on => {
       return { text: `${key} is now ${after[key] ? 'on' : 'off'}` }
     }
 
+    const live = await $.session.usage()
+    await update($, usage, () => ({
+      contextPct: live.context.percent ?? null,
+      fiveHour: pctOf(live.rateLimits, 'five_hour'),
+      sevenDay: pctOf(live.rateLimits, 'seven_day'),
+    }))
+    { const t1 = await $.clock.now(); await update($, tick, () => t1) }
+    const line = await summary($)
     const now = await read($, parts)
     const state = (k: keyof Parts) => `${k} ${now[k] ? 'on' : 'off'}`
     const surfaces = await $.session.surfaces()
     const drawn = Object.entries(asks).map(([s, n]) => `${s} ${n}x`).join(', ') || 'none yet'
     return {
       text:
+        (line ? `${line}\n\n` : '') +
         `${state('master')}, ${state('usage')}, ${state('cache')}. Toggle one with /prompt-bar master|usage|cache\n` +
         `Rewrite a draft: /prompt-bar rewrite <your draft>\n` +
         `Open on: ${surfaces.join(', ') || 'none'} · bar requested by: ${drawn}`,
