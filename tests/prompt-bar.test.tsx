@@ -3,7 +3,15 @@ import { expect, test } from 'claude-code/testing'
 const BAR = {
   plugin: 'prompt-bar',
   component: 'AbovePrompt',
-  props: { hasSurvey: false, isCollapsed: false, isWorking: false, maxRows: 10 },
+  props: {
+    hasSurvey: false,
+    isCollapsed: false,
+    isWorking: false,
+    maxRows: 10,
+    bodyColumns: 100,
+    scroll: { offset: 0, bodyRows: 10 },
+    view: {},
+  },
 } as const
 
 const USAGE = {
@@ -57,7 +65,12 @@ test('Master prompt rewrites the draft, and Undo puts it back', async ($, on) =>
 })
 
 test('/prompt-bar cache hides the cache part', async ($, on) => {
-  const ran = await $.command.run({ command: 'prompt-bar', args: 'cache' })
+  const ran = await $.command.run({
+    command: 'prompt-bar',
+    args: 'cache',
+    origin: { kind: 'composer' },
+    presentation: { isFullscreen: false, columns: 100 },
+  })
   expect(JSON.stringify(ran)).toContain('cache is now off')
   const ui = await $.ui.mount({ ...BAR, surface: 'desktop' })
   expect(await ui.find({ type: 'Text', text: /cache/ })).toBeUndefined()

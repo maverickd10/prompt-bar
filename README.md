@@ -8,6 +8,8 @@ A single bar above the Claude Code prompt box with three parts:
 
 Switch parts on or off with `/prompt-bar master`, `/prompt-bar usage` or `/prompt-bar cache`.
 
+The same numbers also show in the status line. If your app doesn't show the Master prompt button, type `/prompt-bar rewrite <your draft>` instead.
+
 ## Install
 
 At the prompt of a Claude Code terminal session:

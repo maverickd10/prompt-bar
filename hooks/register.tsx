@@ -1,5 +1,5 @@
 import { atom, read, update } from 'claude-code'
-import type { Register, RenderChildren } from 'claude-code'
+import type { EngineInterface, Register, RenderChildren } from 'claude-code'
 
 import type { Cache, Master, Parts, Usage } from '../types'
 
@@ -41,7 +41,58 @@ function shade(pct: number | null): 'red' | 'yellow' | undefined {
   return undefined
 }
 
+function cacheText(c: Cache, now: number): string {
+  if (!c) return 'cache –'
+  const leftMs = c.lastAt + c.ttlMs - now
+  return leftMs > 0 ? `cache warm ${Math.max(1, Math.ceil(leftMs / 60_000))}m` : 'cache cold'
+}
+
+// Mirror the bar into the status line too: some apps show that but not the bar.
+async function refreshStatus($: EngineInterface) {
+  const show = await read($, parts)
+  const bits: string[] = []
+  if (show.usage) {
+    const u = await read($, usage)
+    const f = (v: number | null) => (v === null ? '–' : `${v}%`)
+    bits.push(`ctx ${f(u.contextPct)}`)
+    if (u.fiveHour !== null || u.sevenDay !== null) bits.push(`5h ${f(u.fiveHour)}`, `7d ${f(u.sevenDay)}`)
+  }
+  if (show.cache) {
+    const c = await read($, cache)
+    bits.push(cacheText(c, Math.max(await read($, tick), c?.lastAt ?? 0)))
+  }
+  $.ui.status(bits.length ? bits.join(' · ') : undefined)
+}
+
+// Rewrites `text` with the Master prompt instructions and puts the result in the prompt box.
+async function rewriteDraft($: EngineInterface, text: string): Promise<string> {
+  await update($, master, s => ({ ...s, isBusy: true }))
+  try {
+    const r = await $.model.complete({
+      model: 'sonnet',
+      system: REWRITE_SYSTEM,
+      prompt: `Draft prompt:\n<<<\n${text}\n>>>`,
+      maxTokens: 2000,
+      effort: 'low',
+    })
+    if (r.isAnswered && r.text.trim()) {
+      await $.prompt.fill({ text: r.text.trim(), mode: 'replace' })
+      await update($, master, () => ({ isBusy: false, original: text }))
+      return 'Prompt rewritten and put in the prompt box.'
+    }
+    await update($, master, s => ({ ...s, isBusy: false }))
+    return `Couldn't rewrite the prompt (${r.isAnswered ? 'empty reply' : r.reason}).`
+  } catch (err) {
+    await update($, master, s => ({ ...s, isBusy: false }))
+    return 'Master prompt failed: ' + String(err)
+  }
+}
+
 export const register: Register = on => {
+  // which surfaces asked to draw the bar, and how often (shown by /prompt-bar)
+  const asks: Record<string, number> = {}
+
+
   // ---------------------------------------------------------------- startup
   on('session.start', async ($, e, next) => {
     await $.command.register({
@@ -55,9 +106,13 @@ export const register: Register = on => {
       sevenDay: pctOf(u.rateLimits, 'seven_day'),
     }))
     { const t0 = await $.clock.now(); await update($, tick, () => t0) }
+    await refreshStatus($)
     // redraw every 30 s so the cache countdown stays current
     $.clock.every(30_000, () => {
-      void $.clock.now().then(now => update($, tick, () => now))
+      void $.clock.now().then(async now => {
+        await update($, tick, () => now)
+        await refreshStatus($)
+      })
     })
     return next(e)
   })
@@ -69,6 +124,7 @@ export const register: Register = on => {
       fiveHour: pctOf(e.rateLimits, 'five_hour'),
       sevenDay: pctOf(e.rateLimits, 'seven_day'),
     }))
+    await refreshStatus($)
     return next(e)
   })
 
@@ -90,6 +146,7 @@ export const register: Register = on => {
         const ttl = ttlMs
         await update($, cache, () => ({ lastAt: sentAt, ttlMs: ttl }))
         await update($, tick, () => sentAt)
+        await refreshStatus($)
       }
     }
     return result
@@ -97,19 +154,38 @@ export const register: Register = on => {
 
   // ---------------------------------------------------------------- toggles
   on('command.run', { command: 'prompt-bar' }, async ($, e) => {
-    const which = e.args.trim().toLowerCase()
-    if (which !== 'master' && which !== 'usage' && which !== 'cache') {
-      const now = await read($, parts)
-      const state = (k: keyof Parts) => `${k} ${now[k] ? 'on' : 'off'}`
-      return { text: `prompt-bar: ${state('master')}, ${state('usage')}, ${state('cache')}. Toggle one with /prompt-bar master|usage|cache` }
+    const raw = e.args.trim()
+    const word = raw.split(/\s+/)[0]?.toLowerCase() ?? ''
+
+    // /prompt-bar rewrite <your draft>: Master prompt for apps that don't show the button
+    if (word === 'rewrite') {
+      const draft = raw.slice(word.length).trim()
+      if (!draft) return { text: 'Type your draft after it: /prompt-bar rewrite add a pricing page' }
+      return { text: await rewriteDraft($, draft) }
     }
-    const key = which as keyof Parts
-    const after = await update($, parts, p => ({ ...p, [key]: !p[key] }))
-    return { text: `prompt-bar: ${key} is now ${after[key] ? 'on' : 'off'}` }
+
+    if (word === 'master' || word === 'usage' || word === 'cache') {
+      const key = word as keyof Parts
+      const after = await update($, parts, p => ({ ...p, [key]: !p[key] }))
+      await refreshStatus($)
+      return { text: `${key} is now ${after[key] ? 'on' : 'off'}` }
+    }
+
+    const now = await read($, parts)
+    const state = (k: keyof Parts) => `${k} ${now[k] ? 'on' : 'off'}`
+    const surfaces = await $.session.surfaces()
+    const drawn = Object.entries(asks).map(([s, n]) => `${s} ${n}x`).join(', ') || 'none yet'
+    return {
+      text:
+        `${state('master')}, ${state('usage')}, ${state('cache')}. Toggle one with /prompt-bar master|usage|cache\n` +
+        `Rewrite a draft: /prompt-bar rewrite <your draft>\n` +
+        `Open on: ${surfaces.join(', ') || 'none'} · bar requested by: ${drawn}`,
+    }
   })
 
   // ---------------------------------------------------------------- the bar
   on('ui.render', { component: 'AbovePrompt' }, async ($, e, next) => {
+    asks[e.surface] = (asks[e.surface] ?? 0) + 1
     if (e.props.hasSurvey) return next(e)
     const show = await read($, parts)
     if (!show.master && !show.usage && !show.cache) return next(e)
@@ -168,27 +244,7 @@ export const register: Register = on => {
               $.ui.toast('Type a draft first, then press Master prompt.')
               return
             }
-            await update($, master, s => ({ ...s, isBusy: true }))
-            try {
-              const r = await $.model.complete({
-                model: 'sonnet',
-                system: REWRITE_SYSTEM,
-                prompt: `Draft prompt:\n<<<\n${text}\n>>>`,
-                maxTokens: 2000,
-                effort: 'low',
-              })
-              if (r.isAnswered && r.text.trim()) {
-                await $.prompt.fill({ text: r.text.trim(), mode: 'replace' })
-                await update($, master, () => ({ isBusy: false, original: text }))
-                $.ui.toast('Prompt rewritten. Press Undo to get your draft back.')
-              } else {
-                await update($, master, s => ({ ...s, isBusy: false }))
-                $.ui.toast(`Couldn't rewrite the prompt (${r.isAnswered ? 'empty reply' : r.reason}).`)
-              }
-            } catch (err) {
-              await update($, master, s => ({ ...s, isBusy: false }))
-              $.ui.toast('Master prompt failed: ' + String(err))
-            }
+            $.ui.toast(await rewriteDraft($, text))
           }}
         />,
       )
